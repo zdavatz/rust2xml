@@ -27,6 +27,7 @@ pub mod rogger_names;
 pub mod semantic_check;
 pub mod sqlite_export;
 pub mod util;
+pub mod web;
 pub mod weleda_sl;
 pub mod xml_definitions;
 

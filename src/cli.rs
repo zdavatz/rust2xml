@@ -172,6 +172,22 @@ impl Cli {
             }
         }
 
+        // Optional SQLite database (`--sqlite PATH`): the same tables the
+        // GUI writes plus the search table of `rust2xml-web`.  Written to
+        // `PATH.neu` and renamed, so a running search server never opens
+        // a half-written file.
+        if let Some(path) = self.opts.sqlite.as_deref() {
+            let path = std::path::PathBuf::from(path);
+            let tmp = path.with_extension("sqlite.neu");
+            let _ = fs::remove_file(&tmp);
+            crate::sqlite_export::write_sqlite(&b, &tmp)?;
+            crate::sqlite_export::add_search_table(&tmp)?;
+            fs::rename(&tmp, &path)
+                .with_context(|| format!("renaming {} to {}", tmp.display(), path.display()))?;
+            util::log(format!("sqlite: wrote {}", path.display()));
+            outputs.push(path);
+        }
+
         Ok(outputs)
     }
 

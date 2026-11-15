@@ -207,6 +207,49 @@ seven XML files:
 The SQLite file is plain — open it with `sqlite3`, DBeaver, etc.
 Each run creates a fresh timestamped file; old runs stay on disk.
 
+## SQLite from the CLI and the search page (`rust2xml-web`)
+
+`--sqlite <PATH>` writes the run into one SQLite database next to the
+XML files: the same tables as the GUI (`articles`, `products`,
+`limitations`, `substances`, `interactions`, `codes`, `calc`, `meta`)
+plus `art_suche`, a folded search text per article (German and French
+name plus the product's substances), and indexes on GTIN, Pharmacode,
+Swissmedic number and ATC. The file is written as `<PATH>.neu` and then
+renamed, so a reader never sees half of it.
+
+```sh
+./target/release/rust2xml --artikelstamm-v5 --sqlite ~/rust2xml/xml/rust2xml.sqlite
+```
+
+`rust2xml-web` serves a search page over that database, built like
+[trindex.oddb.org](https://trindex.oddb.org) in cosmon: blocking
+`tiny_http`, one read-only connection per request, one static page.
+It searches by name or substance (every word must occur, umlauts
+folded), GTIN (8 digits or more), Pharmacode or ATC code, articles in
+trade first, at most 1000 hits; a click shows prices, product,
+composition, BAG indication codes and limitations.
+
+```sh
+./target/release/rust2xml-web --db rust2xml.sqlite --bind 127.0.0.1:3020
+```
+
+| Route | Answer |
+|---|---|
+| `/` | the page (`static/suche.html`) |
+| `/api/suche?q=…` | hits as JSON |
+| `/api/artikel?id=…` | one article with product, limitations, indication codes |
+| `/api/stand` | counts and the day of the run |
+
+On mediupdatexml.oddb.org the 03:00 job (`scripts/run_artikelstamm.sh`)
+writes the database in the same run as the Artikelstamm, publishes it as
+[`/artikelstamm/rust2xml/rust2xml.sqlite`](https://mediupdatexml.oddb.org/artikelstamm/rust2xml/rust2xml.sqlite)
+and calls `scripts/rust2xml_web.sh ensure`, which installs a newly built
+server binary and restarts it, or starts it if it is down. Apache
+proxies [`/suche/`](https://mediupdatexml.oddb.org/suche/) to
+`127.0.0.1:3020` and strips the prefix, so the page uses relative URLs
+only. The Apache part lives in oddb2xml's
+`scripts/setup_rust2xml_web.sh`.
+
 ## Generated files (XML mode)
 
 - `oddb_product.xml`

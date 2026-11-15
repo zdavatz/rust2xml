@@ -247,6 +247,84 @@ pub fn write_sqlite(b: &Builder, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Lower-case and fold umlauts and accents, so "Lös", "loes" and "los"
+/// find each other.  Shared by the search table below and by
+/// `rust2xml-web`, which folds the query the same way.
+pub fn fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.to_lowercase().chars() {
+        match c {
+            'ä' => out.push_str("ae"),
+            'ö' => out.push_str("oe"),
+            'ü' => out.push_str("ue"),
+            'ß' => out.push_str("ss"),
+            'à' | 'á' | 'â' | 'ã' | 'å' => out.push('a'),
+            'ç' => out.push('c'),
+            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
+            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
+            'ñ' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ø' => out.push('o'),
+            'ù' | 'ú' | 'û' => out.push('u'),
+            'ý' | 'ÿ' => out.push('y'),
+            'œ' => out.push_str("oe"),
+            'æ' => out.push_str("ae"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Search support for `rust2xml-web`, added to a database `write_sqlite`
+/// wrote: table `art_suche` (`id` = `articles.id`, `suche` = the folded
+/// German and French name plus the product's substances), and indexes on
+/// the columns the search page looks up by.  A separate table rather than
+/// a column, so the GUI's article tab stays as it was.
+pub fn add_search_table(path: &Path) -> Result<()> {
+    let mut conn = Connection::open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS art_suche;
+         CREATE TABLE art_suche (id INTEGER PRIMARY KEY, suche TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS idx_articles_gtin ON articles (ARTBAR_E13_BC);
+         CREATE INDEX IF NOT EXISTS idx_articles_phar ON articles (PHAR);
+         CREATE INDEX IF NOT EXISTS idx_articles_smno ON articles (SMNO);
+         CREATE INDEX IF NOT EXISTS idx_products_gtin ON products (GTIN);
+         CREATE INDEX IF NOT EXISTS idx_products_atc ON products (ATC);
+         CREATE INDEX IF NOT EXISTS idx_limitations_gtin ON limitations (GTIN);
+         CREATE INDEX IF NOT EXISTS idx_limitations_smno ON limitations (SwissmedicNo8);",
+    )
+    .context("creating the search table")?;
+    let rows: Vec<(i64, String)> = {
+        let mut st = conn.prepare(
+            "SELECT a.id, a.DSCRD, a.DSCRF, COALESCE(p.SubstanceSwissmedic, '')
+             FROM articles a LEFT JOIN products p ON p.GTIN = a.ARTBAR_E13_BC",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                format!(
+                    "{} {} {}",
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    r.get::<_, String>(3)?
+                ),
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let tx = conn.transaction()?;
+    {
+        // a GTIN can carry more than one product row; the first one wins
+        let mut st = tx.prepare("INSERT OR IGNORE INTO art_suche (id, suche) VALUES (?1, ?2)")?;
+        for (id, text) in &rows {
+            st.execute(rusqlite::params![id, fold(text)])?;
+        }
+    }
+    tx.commit()?;
+    conn.execute_batch("ANALYZE;")?;
+    Ok(())
+}
+
 /// Build the timestamped filename `rust2xml_<flag>_HHMM_DD.MM.YYYY.sqlite`.
 /// `flag` is the single-letter option (`'e'` or `'b'`).
 pub fn timestamped_filename(flag: &str, now: chrono::DateTime<chrono::Local>) -> String {

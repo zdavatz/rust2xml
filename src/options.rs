@@ -78,6 +78,11 @@ pub struct Options {
     /// the normal pipeline finishes.  Requires `fhir` (or `fhir_url`)
     /// since the codes come from `ClinicalUseDefinition` resources.
     pub indc_xlsx: Option<String>,
+    /// `--sqlite <PATH>`: also write the run into one SQLite database
+    /// (the same tables the GUI writes, plus the `art_suche` search
+    /// table), atomically via `<PATH>.neu`.  Read by `rust2xml-web`,
+    /// the search page on mediupdatexml.oddb.org/suche/.
+    pub sqlite: Option<String>,
     /// `transfer_dat` — a path passed positionally as the first free arg.
     pub transfer_dat: Option<String>,
 }
@@ -107,6 +112,7 @@ impl Default for Options {
             firstbase: false,
             rogger: false,
             indc_xlsx: None,
+            sqlite: None,
             transfer_dat: None,
         }
     }
@@ -225,6 +231,12 @@ struct RawArgs {
     #[arg(long = "indc-xlsx", value_name = "PATH")]
     indc_xlsx: Option<String>,
 
+    /// Also write the run into a SQLite database at <PATH> (written as
+    /// <PATH>.neu, then renamed). Same tables as the GUI, plus a search
+    /// table for rust2xml-web.
+    #[arg(long = "sqlite", value_name = "PATH")]
+    sqlite: Option<String>,
+
     /// Positional: optional path to a transfer.dat file.
     #[arg(trailing_var_arg = true)]
     free_args: Vec<String>,
@@ -263,6 +275,7 @@ impl Options {
         opts.firstbase = raw.firstbase;
         opts.rogger = raw.rogger;
         opts.indc_xlsx = raw.indc_xlsx;
+        opts.sqlite = raw.sqlite;
 
         if let Some(pct) = raw.increment {
             opts.percent = Some(pct);

@@ -3,6 +3,9 @@
 # run_artikelstamm.sh — build the Elexis Artikelstamm (v6 + legacy v5) with
 # rust2xml from the live sources and publish it to the mediupdatexml.oddb.org
 # download area, served at https://mediupdatexml.oddb.org/artikelstamm/rust2xml/
+# The same run writes rust2xml.sqlite (--sqlite), the database behind the
+# search page https://mediupdatexml.oddb.org/suche/ (rust2xml-web, see
+# scripts/rust2xml_web.sh), published next to the Artikelstamm files.
 #
 # Meant to run from /etc/crontab as user zdavatz. rust2xml downloads fresh
 # every run (no --skip-download), so a daily run always reflects the current
@@ -29,7 +32,7 @@ log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 cd "$REPO_DIR"
 
 log "Building rust2xml (release)"
-cargo build --release --bin rust2xml
+cargo build --release --bin rust2xml --bin rust2xml-web
 
 # Reset the cache so everything but the ZurRose seed below is fetched fresh.
 # This is the same wipe-then-seed-then---skip-download pattern the Ruby nightly
@@ -65,10 +68,10 @@ fi
 # --skip-download applies to the seeded transfer.zip only: the cache was just
 # wiped, so every other source is absent and gets downloaded fresh.
 log "Generating Artikelstamm v6 + v5 (fresh download, seeded ZurRose)"
-./target/release/rust2xml --artikelstamm-v5 --skip-download --log
+./target/release/rust2xml --artikelstamm-v5 --skip-download --log --sqlite "$SRC_DIR/rust2xml.sqlite"
 
 # Verify the four expected outputs exist.
-for f in artikelstamm_v6.xml artikelstamm_v6.csv artikelstamm_v5.xml artikelstamm_v5.csv; do
+for f in artikelstamm_v6.xml artikelstamm_v6.csv artikelstamm_v5.xml artikelstamm_v5.csv rust2xml.sqlite; do
   [[ -s "$SRC_DIR/$f" ]] || { log "ERROR: missing output $SRC_DIR/$f"; exit 1; }
 done
 
@@ -77,6 +80,11 @@ mkdir -p "$DEST_DIR"
 cp -p "$SRC_DIR"/artikelstamm_v6.xml "$SRC_DIR"/artikelstamm_v6.csv \
       "$SRC_DIR"/artikelstamm_v5.xml "$SRC_DIR"/artikelstamm_v5.csv "$DEST_DIR"/
 chmod 644 "$DEST_DIR"/artikelstamm_v*.*
+# The database by rename: the search server opens it per request and must
+# never see a half-copied file.
+cp -p "$SRC_DIR/rust2xml.sqlite" "$DEST_DIR/rust2xml.sqlite.neu"
+chmod 644 "$DEST_DIR/rust2xml.sqlite.neu"
+mv -f "$DEST_DIR/rust2xml.sqlite.neu" "$DEST_DIR/rust2xml.sqlite"
 
 # Refresh the README with the current record counts.
 f6="$DEST_DIR/artikelstamm_v6.xml"
@@ -99,6 +107,11 @@ Dateien:
   artikelstamm_v6.csv   Begleit-CSV zu v6
   artikelstamm_v5.xml   Elexis Artikelstamm v5 (legacy, ohne <ARTSL>)
   artikelstamm_v5.csv   Begleit-CSV zu v5
+  rust2xml.sqlite       derselbe Lauf als SQLite-Datenbank (Tabellen
+                        articles, products, limitations, substances,
+                        interactions, codes, calc, meta; art_suche fuer
+                        die Suche). Durchsuchbar unter
+                        https://mediupdatexml.oddb.org/suche/
 
   Validiert gegen Elexis_Artikelstamm_v6.xsd bzw. _v5.xsd.
   CSV-Spalten: gtin, name, pkg_size, galenic_form, price_ex_factory,
@@ -116,5 +129,8 @@ Das DATA_SOURCE-Attribut bleibt laut XSD-Enum auf "oddb2xml"; die
 Herkunft rust2xml steht im Kopf-Kommentar der XML-Dateien.
 EOF
 chmod 644 "$DEST_DIR/README.txt"
+
+# The search page: install a newly built server binary, or start it if down.
+"$REPO_DIR/scripts/rust2xml_web.sh" ensure || log "WARNING: rust2xml-web did not start"
 
 log "Done. Published $PROD products, $LIM limitations, $ITEM items to $DEST_DIR"

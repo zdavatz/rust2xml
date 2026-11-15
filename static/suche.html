@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="de">
+<head>
+<base target="_blank">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rust2xml Suche</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
+    --line: #e2e2dc; --accent: #1f5f8b; --accent-soft: #e6eff6;
+    --ok: #2e7d32; --warn: #a15c00; --off: #9b2c2c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1d; --text: #ececea; --muted: #a0a09a;
+      --line: #33332f; --accent: #6fb0e0; --accent-soft: #1d2c38;
+      --ok: #7cc47f; --warn: #e0a24a; --off: #e07a7a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 18px 16px 10px; max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 2px; letter-spacing: .3px; }
+  .sub { color: var(--muted); font-size: 13px; }
+  main { max-width: 1200px; margin: 0 auto; padding: 0 16px 40px; }
+  .search { display: flex; gap: 8px; margin: 10px 0 6px; }
+  .search input { flex: 1; min-width: 0; font-size: 17px; padding: 10px 12px; border: 1px solid var(--line);
+                  border-radius: 8px; background: var(--panel); color: var(--text); }
+  .search input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  .hint { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--accent-soft); }
+  tbody tr.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 9px; margin-left: 4px;
+         border: 1px solid currentColor; white-space: nowrap; }
+  .tag.sl { color: var(--ok); } .tag.h { color: var(--off); } .tag.cat { color: var(--warn); }
+  .empty { padding: 26px 16px; color: var(--muted); text-align: center; }
+  .detail { padding: 14px 16px; }
+  .detail h2 { font-size: 18px; margin: 0 0 4px; }
+  .detail .fr { color: var(--muted); margin-bottom: 10px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 8px 0 14px; }
+  dt { color: var(--muted); font-size: 13px; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted);
+       margin: 16px 0 6px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .lim { margin: 0 0 10px; font-size: 14px; white-space: pre-line; }
+  .lim .code { color: var(--accent); }
+  .more { padding: 8px 10px; color: var(--muted); font-size: 13px; }
+  footer { max-width: 1200px; margin: 0 auto; padding: 0 16px 24px; color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>rust2xml Suche</h1>
+  <div class="sub" id="stand">Artikel, Preise, Limitationen und Indikationscodes aus dem täglichen rust2xml-Lauf</div>
+</header>
+<main>
+  <div class="search">
+    <input id="q" type="search" autocomplete="off" autofocus
+           placeholder="Name, Wirkstoff, GTIN, Pharmacode oder ATC-Code">
+  </div>
+  <div class="hint">Mehrere Wörter: alle müssen im Namen oder in den Wirkstoffen vorkommen. Ziffern: GTIN (ab 8 Stellen) oder Pharmacode. Buchstabe + 2 Ziffern: ATC-Code.</div>
+  <div class="grid">
+    <div class="panel" id="list"><div class="empty">Suchbegriff eingeben.</div></div>
+    <div class="panel" id="detail"><div class="empty">← Einen Treffer in der Liste anklicken: hier erscheinen dann seine Details.</div></div>
+  </div>
+</main>
+<footer>
+  Daten: <a href="../artikelstamm/rust2xml/rust2xml.sqlite">rust2xml.sqlite</a> (täglich, mit
+  <a href="https://github.com/zdavatz/rust2xml">rust2xml</a> erzeugt) ·
+  <a href="../" target="_self">mediupdatexml.oddb.org</a> ·
+  <a href="mailto:zdavatz@ywesee.com">ywesee GmbH</a>
+</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const chf = (v) => v == null || v === '' || isNaN(Number(v)) ? '' : 'CHF ' + Number(v).toFixed(2);
+const n = (x) => Number(x || 0).toLocaleString('de-CH');
+let timer, current = '';
+
+fetch('api/stand').then(r => r.json()).then(s => {
+  const d = s.stand_unix ? new Date(s.stand_unix * 1000).toLocaleString('de-CH') : '';
+  $('stand').textContent = `${n(s.artikel)} Artikel · ${n(s.im_handel)} im Handel · ${n(s.produkte)} Produkte · ` +
+    `${n(s.mit_indikationscode)} mit Indikationscode · ${n(s.limitationen)} Limitationen` + (d ? ` · Stand ${d}` : '');
+}).catch(() => {});
+
+$('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 250); });
+window.addEventListener('popstate', () => { const q = new URLSearchParams(location.search).get('q') || ''; $('q').value = q; search(true); });
+
+function search(fromHistory) {
+  const q = $('q').value.trim();
+  if (q === current) return;
+  current = q;
+  if (!fromHistory) history.replaceState(null, '', q ? '?q=' + encodeURIComponent(q) : location.pathname);
+  if (q.length < 2) { $('list').innerHTML = '<div class="empty">Suchbegriff eingeben.</div>'; return; }
+  fetch('api/suche?q=' + encodeURIComponent(q)).then(r => r.json()).then(res => {
+    if (q !== current) return;
+    const t = res.treffer || [];
+    if (res.fehler) { $('list').innerHTML = `<div class="empty">Fehler: ${esc(res.fehler)}</div>`; return; }
+    if (!t.length) { $('list').innerHTML = '<div class="empty">Keine Treffer.</div>'; return; }
+    let h = '<table><thead><tr><th>Artikel</th><th>Pharmacode</th><th>GTIN</th><th>Publikum</th><th>Ex-factory</th></tr></thead><tbody>';
+    for (const a of t) {
+      h += `<tr data-id="${a.id}"><td>${esc(a.name)}` +
+           (a.indc ? '<span class="tag sl">Indikationscode</span>' : '') +
+           (a.salecd === 'I' ? '<span class="tag h">ausser Handel</span>' : '') +
+           (a.atc ? `<span class="tag cat">${esc(a.atc)}</span>` : '') +
+           `</td><td class="code">${esc(a.phar)}</td><td class="code">${esc(a.gtin)}</td>` +
+           `<td class="num">${chf(a.ppub)}</td><td class="num">${chf(a.pexf)}</td></tr>`;
+    }
+    h += '</tbody></table>';
+    if (res.mehr) h += '<div class="more">Mehr als 1000 Treffer – Suche verfeinern.</div>';
+    $('list').innerHTML = h;
+    $('list').querySelectorAll('tbody tr').forEach(tr => tr.addEventListener('click', () => {
+      $('list').querySelectorAll('tr.sel').forEach(x => x.classList.remove('sel'));
+      tr.classList.add('sel');
+      show(tr.dataset.id);
+    }));
+    if (t.length === 1) $('list').querySelector('tbody tr').click();
+  }).catch(e => { $('list').innerHTML = `<div class="empty">Fehler: ${esc(e)}</div>`; });
+}
+
+function row(label, value) { return value == null || value === '' ? '' : `<dt>${label}</dt><dd>${value}</dd>`; }
+const code = (s) => s ? `<span class="code">${esc(s)}</span>` : '';
+
+function show(id) {
+  fetch('api/artikel?id=' + encodeURIComponent(id)).then(r => r.json()).then(d => {
+    if (d.fehler) { $('detail').innerHTML = `<div class="empty">${esc(d.fehler)}</div>`; return; }
+    const a = d.artikel, p = d.produkt;
+    let h = '<div class="detail">';
+    h += `<h2>${esc(a.DSCRD)}</h2>`;
+    if (a.DSCRF && a.DSCRF !== a.DSCRD) h += `<div class="fr">${esc(a.DSCRF)}</div>`;
+    h += '<dl>' +
+      row('Pharmacode', code(a.PHAR)) +
+      row('GTIN', code(a.ARTBAR_E13_BC)) +
+      row('Status', a.SALECD === 'I' ? '<span class="tag h">ausser Handel</span>' : (a.SALECD === 'A' ? 'im Handel' : esc(a.SALECD))) +
+      row('Publikumspreis', chf(a.ARTPRI_PUBLIC)) +
+      row('Ex-factory', chf(a.ARTPRI_FACTORY)) +
+      row('ZurRose Publikum', chf(a.ARTPRI_ZURROSEPUB)) +
+      row('ZurRose Einkauf', chf(a.ARTPRI_ZURROSE)) +
+      row('MWST-Code', esc(a.VAT)) +
+      row('Swissmedic-Nr.', code(a.SMNO)) +
+      row('Betäubungsmittel', a.CDBG === 'Y' ? 'ja' : '') +
+      '</dl>';
+    if (p) {
+      h += '<h3>Produkt</h3><dl>' +
+        row('Name', esc(p.DSCRD)) +
+        row('ATC', code(p.ATC)) +
+        row('IT-Nummer', code(p.IT)) +
+        row('Packung', [p.PackGrSwissmedic, p.EinheitSwissmedic].filter(Boolean).map(esc).join(' ')) +
+        row('Wirkstoffe', esc(p.SubstanceSwissmedic)) +
+        row('Zusammensetzung', esc(p.CompositionSwissmedic)) +
+        '</dl>';
+    }
+    if ((d.indikationscodes || []).length) {
+      h += '<h3>Indikationscodes (BAG)</h3>';
+      for (const i of d.indikationscodes) h += `<p class="lim"><span class="code">${esc(i.code)}</span> ${esc(i.text)}</p>`;
+    }
+    if ((d.limitationen || []).length) {
+      h += '<h3>Limitationen</h3>';
+      for (const l of d.limitationen) {
+        h += `<p class="lim"><span class="code">${esc(l.code)}</span>` +
+             (l.gueltig_ab ? ` <span class="sub">ab ${esc(l.gueltig_ab.split('-').reverse().join('.'))}</span>` : '') +
+             ` ${esc(l.text)}</p>`;
+      }
+    }
+    h += '</div>';
+    $('detail').innerHTML = h;
+  }).catch(e => { $('detail').innerHTML = `<div class="empty">Fehler: ${esc(e)}</div>`; });
+}
+
+const start = new URLSearchParams(location.search).get('q');
+if (start) { $('q').value = start; search(true); }
+</script>
+</body>
+</html>
