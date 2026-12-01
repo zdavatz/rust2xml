@@ -207,6 +207,19 @@ seven XML files:
 The SQLite file is plain — open it with `sqlite3`, DBeaver, etc.
 Each run creates a fresh timestamped file; old runs stay on disk.
 
+## Swissmedic lists and their date
+
+Swissmedic went live with a new website on 01.12.2026. rust2xml reads the
+package and orphan lists from
+[verzeichnisse-humanarzneimittel](https://www.swissmedic.ch/de/therapeutic-products-lists-data/listen-und-verzeichnisse/verzeichnisse-humanarzneimittel.html),
+where they are linked by file name. On that day the new site served both lists
+dated 28.02.2026, after the old one had served 31.10.2026. rust2xml therefore
+reads the "Stand / Etat au" date of every download and warns on stderr when a
+list is more than 62 days old. With `RUST2XML_LAST_GOOD_DIR` set to a persistent
+directory it keeps the newest list there and builds from that copy, with a
+warning, when a download is dated earlier, fails, or the link is missing. The
+03:00 job on mediupdatexml.oddb.org sets it to `~/rust2xml/last_good`.
+
 ## SQLite from the CLI and the search page (`rust2xml-web`)
 
 `--sqlite <PATH>` writes the run into one SQLite database next to the
