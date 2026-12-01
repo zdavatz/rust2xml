@@ -164,6 +164,10 @@ want reused (the ZurRose `transfer.zip` from `get_transfer.sh`), and run with
 `--skip-download` — the seed is reused and everything absent is downloaded
 fresh.
 
+## Swissmedic lists (new Swissmedic website, 01.12.2026)
+
+`SwissmedicDownloader` (`src/downloader.rs`) reads the package and orphan lists from `SWISSMEDIC_LISTING_URL` (`/de/therapeutic-products-lists-data/listen-und-verzeichnisse/verzeichnisse-humanarzneimittel.html`); the old `listen_neu.html` and every old `/dam/swissmedic/…` URL answer 404. The lists are linked by file name (`zugelassene-packungen-ham_de_fr.<hash>.xlsx`, `liste-orphandrug-internet_de_fr.<hash>.xlsx`), the hash changes with each update, so `find_swissmedic_link` still scrapes them (file name first, old link text as fallback). The new site published both lists dated **28.02.2026** while the old one had served **31.10.2026**, so every download's `Stand / Etat au` date is read (`swissmedic_stand`): with `RUST2XML_LAST_GOOD_DIR` set the newest list is kept there and a download dated earlier, a failed download or a missing link fall back to it with a stderr warning; without it an old list (> 62 days) only warns. `scripts/run_artikelstamm.sh` sets it to `~/rust2xml/last_good` (outside the wiped `downloads/`, seeded 01.12.2026 with the 31.10.2026 lists). Same rules as oddb2xml 3.0.37 (`ODDB2XML_LAST_GOOD_DIR`).
+
 ## Releasing
 
 Release mechanics — tagging, the GitHub Actions matrix build, Mac App

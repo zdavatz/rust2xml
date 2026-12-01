@@ -23,6 +23,13 @@ REPO_DIR="${REPO_DIR:-/home/zdavatz/software/rust2xml}"
 DEST_DIR="${DEST_DIR:-/home/zdavatz/oddb2xml/artikelstamm/rust2xml}"
 CARGO_ENV="${CARGO_ENV:-$HOME/.cargo/env}"
 SRC_DIR="$HOME/rust2xml/xml"
+# Newest Swissmedic package/orphan lists seen so far. rust2xml refuses a
+# download dated earlier than these (the new Swissmedic website of 01.12.2026
+# published both lists dated 28.02.2026 after the old site had served
+# 31.10.2026) and falls back to them when the download or the link lookup
+# fails. Outside ~/rust2xml/downloads, which this script wipes.
+export RUST2XML_LAST_GOOD_DIR="${RUST2XML_LAST_GOOD_DIR:-$HOME/rust2xml/last_good}"
+mkdir -p "$RUST2XML_LAST_GOOD_DIR"
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 

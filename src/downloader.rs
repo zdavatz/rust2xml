@@ -474,10 +474,71 @@ pub enum SwissmedicKind {
     Orphan,
 }
 
+/// Swissmedic's lists of authorised packages and of orphan drugs.
+///
+/// Swissmedic moved to a new website on 01.12.2026: the old listing page
+/// `/swissmedic/de/home/services/listen_neu.html` answers 404, the lists hang
+/// off [`SWISSMEDIC_LISTING_URL`] and are linked by file name
+/// (`zugelassene-packungen-ham_de_fr.<hash>.xlsx`) instead of "Zugelassene
+/// Packungen". The hash changes with every update, so the link is still read
+/// off the page.
+///
+/// The new site published both lists dated 28.02.2026 while the old one had
+/// served 31.10.2026. Every download is therefore checked for its
+/// "Stand / Etat au" date: with `RUST2XML_LAST_GOOD_DIR` set the newest list
+/// seen is kept there, and a download dated earlier, a failed download or a
+/// missing link fall back to it; without it an old list only warns. Same rules
+/// as oddb2xml 3.0.37 (`ODDB2XML_LAST_GOOD_DIR`).
 pub struct SwissmedicDownloader {
     pub base: BaseDownloader,
     pub kind: SwissmedicKind,
     pub listing_url: String,
+}
+
+pub const SWISSMEDIC_LISTING_URL: &str = "https://www.swissmedic.ch/de/therapeutic-products-lists-data/listen-und-verzeichnisse/verzeichnisse-humanarzneimittel.html";
+const SWISSMEDIC_STALE_DAYS: i64 = 62;
+
+/// The "Stand / Etat au: dd.mm.yyyy" date in a Swissmedic list's header.
+pub fn swissmedic_stand(xlsx: &[u8]) -> Option<chrono::NaiveDate> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(xlsx)).ok()?;
+    let mut strings = String::new();
+    archive
+        .by_name("xl/sharedStrings.xml")
+        .ok()?
+        .read_to_string(&mut strings)
+        .ok()?;
+    let re = regex::Regex::new(r"Stand\s*/\s*[EÉ]tat au:?\s*(\d{1,2})\.(\d{1,2})\.(\d{4})").unwrap();
+    let c = re.captures(&strings)?;
+    chrono::NaiveDate::from_ymd_opt(c[3].parse().ok()?, c[2].parse().ok()?, c[1].parse().ok()?)
+}
+
+/// The list's link on the listing page: by file name, else by the old link text.
+pub fn find_swissmedic_link(html: &str, kind: SwissmedicKind) -> Option<String> {
+    let doc = scraper::Html::parse_document(html);
+    let anchor_sel = scraper::Selector::parse("a[href]").unwrap();
+    let (file, text) = match kind {
+        SwissmedicKind::Package => ("zugelassene-packungen-ham", "Zugelassene Packungen"),
+        SwissmedicKind::Orphan => ("liste-orphandrug", "Humanarzneimittel mit Status Orphan Drug"),
+    };
+    let anchors: Vec<_> = doc.select(&anchor_sel).collect();
+    let href = anchors
+        .iter()
+        .filter_map(|a| a.value().attr("href"))
+        .find(|h| {
+            let l = h.to_lowercase();
+            l.contains(file) && l.contains(".xls")
+        })
+        .or_else(|| {
+            anchors
+                .iter()
+                .find(|a| a.text().collect::<String>().contains(text))
+                .and_then(|a| a.value().attr("href"))
+        })?;
+    Some(if href.starts_with("http") {
+        href.to_string()
+    } else {
+        format!("https://www.swissmedic.ch{href}")
+    })
 }
 
 impl SwissmedicDownloader {
@@ -485,41 +546,150 @@ impl SwissmedicDownloader {
         Ok(Self {
             base: BaseDownloader::new("")?,
             kind,
-            listing_url: "https://www.swissmedic.ch/swissmedic/de/home/services/listen_neu.html"
-                .into(),
+            listing_url: SWISSMEDIC_LISTING_URL.into(),
         })
     }
 
-    /// Scrape the current Packungen / Orphan Drug URL off Swissmedic's
-    /// listing page (the direct URL rotates each release).
-    fn resolve_direct_url(&self) -> Result<String> {
-        let html = self.base.client.get(&self.listing_url).send()?.text()?;
-        let doc = scraper::Html::parse_document(&html);
-        let anchor_sel = scraper::Selector::parse("a").unwrap();
-        let needle: &str = match self.kind {
-            SwissmedicKind::Package => "Zugelassene Packungen",
-            SwissmedicKind::Orphan => "Humanarzneimittel mit Status Orphan Drug",
-        };
-        for a in doc.select(&anchor_sel) {
-            let text = a.text().collect::<String>();
-            if text.contains(needle) {
-                if let Some(href) = a.value().attr("href") {
-                    return Ok(format!("https://www.swissmedic.ch{href}"));
-                }
-            }
+    fn fname(&self) -> &'static str {
+        match self.kind {
+            SwissmedicKind::Package => "swissmedic_package.xlsx",
+            SwissmedicKind::Orphan => "swissmedic_orphan.xlsx",
         }
-        anyhow::bail!("could not find Swissmedic link for {needle:?} on {}", self.listing_url)
+    }
+
+    fn label(&self) -> &'static str {
+        match self.kind {
+            SwissmedicKind::Package => "package",
+            SwissmedicKind::Orphan => "orphan",
+        }
+    }
+
+    fn last_good(&self) -> Option<PathBuf> {
+        std::env::var("RUST2XML_LAST_GOOD_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .map(|d| PathBuf::from(d).join(self.fname()))
+    }
+
+    /// Fetch the list, or why not.
+    fn fetch(&self) -> Result<(String, Vec<u8>)> {
+        let html = self
+            .base
+            .client
+            .get(&self.listing_url)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .with_context(|| format!("GET {}", self.listing_url))?
+            .text()?;
+        let url = find_swissmedic_link(&html, self.kind).with_context(|| {
+            format!("no link to the {} list on {}", self.label(), self.listing_url)
+        })?;
+        let mut last_err = None;
+        for _ in 0..3 {
+            match fetch_bytes(&self.base.client, &url, Path::new(self.fname())) {
+                Ok(buf) if buf.starts_with(b"PK") && zip::ZipArchive::new(std::io::Cursor::new(&buf)).is_ok() => {
+                    return Ok((url, buf))
+                }
+                Ok(buf) => last_err = Some(anyhow::anyhow!("{url}: not an xlsx ({} bytes)", buf.len())),
+                Err(e) => last_err = Some(e),
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        Err(last_err.unwrap())
     }
 
     pub fn download(&self) -> Result<PathBuf> {
-        let direct = self.resolve_direct_url()?;
-        let fname = match self.kind {
-            SwissmedicKind::Package => "swissmedic_package.xlsx",
-            SwissmedicKind::Orphan => "swissmedic_orphan.xlsx",
+        let path = util::downloads_dir().join(self.fname());
+        if util::skip_download_cached(&path) {
+            return Ok(path);
+        }
+        let _ = fs::create_dir_all(util::downloads_dir());
+        let kept = self.last_good();
+        let kept_bytes = kept.as_ref().and_then(|k| fs::read(k).ok());
+        let kept_stand = kept_bytes.as_deref().and_then(swissmedic_stand);
+        let use_kept = |reason: String| -> Result<PathBuf> {
+            match (&kept_bytes, &kept) {
+                (Some(b), Some(k)) => {
+                    fs::write(&path, b)?;
+                    eprintln!(
+                        "rust2xml: Swissmedic {} list: {reason}; using the last good copy dated {} ({})",
+                        self.label(),
+                        kept_stand.map(|d| d.to_string()).unwrap_or_else(|| "?".into()),
+                        k.display()
+                    );
+                    Ok(path.clone())
+                }
+                _ => anyhow::bail!("Swissmedic {} list: {reason}", self.label()),
+            }
         };
-        let path = util::downloads_dir().join(fname);
-        download_as(&self.base.client, &direct, &path)?;
+        let (url, buf) = match self.fetch() {
+            Ok(x) => x,
+            Err(e) => return use_kept(format!("download failed: {e:#}")),
+        };
+        let stand = swissmedic_stand(&buf);
+        if let (Some(s), Some(k)) = (stand, kept_stand) {
+            if s < k {
+                return use_kept(format!("{url} is dated {s}, older than the last good copy"));
+            }
+        }
+        fs::write(&path, &buf).with_context(|| format!("writing {}", path.display()))?;
+        if let (Some(k), Some(_)) = (&kept, stand) {
+            if let Some(dir) = k.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            fs::write(k, &buf).with_context(|| format!("writing {}", k.display()))?;
+        }
+        match stand {
+            None => eprintln!("rust2xml: Swissmedic {} list {url} carries no readable Stand date", self.label()),
+            Some(s) => {
+                let age = (chrono::Local::now().date_naive() - s).num_days();
+                if age > SWISSMEDIC_STALE_DAYS {
+                    eprintln!("rust2xml: Swissmedic {} list {url} is dated {s}, {age} days old", self.label());
+                }
+                util::log(format!("Swissmedic {} list dated {s}", self.label()));
+            }
+        }
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod swissmedic_tests {
+    use super::*;
+
+    const PAGE: &str = r#"<a href="/de/x.html">Listen und Verzeichnisse</a>
+        <a href="/dam/jcr:8a79/erweiterte-arzneimittelliste-ham_de_fr.e710.xlsx">erweiterte-arzneimittelliste-ham_de_fr XLSX 2 MB</a>
+        <a href="/dam/jcr:4ae7/zugelassene-packungen-ham_de_fr.ea30.xlsx">zugelassene-packungen-ham_de_fr XLSX 3 MB</a>
+        <a href="/dam/jcr:4366/liste-orphandrug-internet_de_fr.33c6.xlsx">liste-orphandrug-internet_de_fr XLSX 335 KB</a>"#;
+
+    #[test]
+    fn finds_lists_by_file_name_on_the_new_site() {
+        assert_eq!(
+            find_swissmedic_link(PAGE, SwissmedicKind::Package).unwrap(),
+            "https://www.swissmedic.ch/dam/jcr:4ae7/zugelassene-packungen-ham_de_fr.ea30.xlsx"
+        );
+        assert!(find_swissmedic_link(PAGE, SwissmedicKind::Orphan).unwrap().contains("liste-orphandrug"));
+    }
+
+    #[test]
+    fn finds_lists_by_link_text_on_the_old_site() {
+        let old = r#"<a href="/dam/swissmedic/a.xlsx">Zugelassene Packungen</a>"#;
+        assert_eq!(
+            find_swissmedic_link(old, SwissmedicKind::Package).unwrap(),
+            "https://www.swissmedic.ch/dam/swissmedic/a.xlsx"
+        );
+    }
+
+    #[test]
+    fn reads_the_stand_date() {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            zip.start_file("xl/sharedStrings.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all("<sst><si><t>Stand / État au: 28.02.2026</t></si></sst>".as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        assert_eq!(swissmedic_stand(buf.get_ref()), chrono::NaiveDate::from_ymd_opt(2026, 2, 28));
     }
 }
 
